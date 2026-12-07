@@ -75,20 +75,19 @@ LE_SET_ADVERTISING_SET_RANDOM_ADDRESS = 0x35
 LE_SET_EXTENDED_ADVERTISING_PARAMETERS = 0x36
 LE_SET_EXTENDED_ADVERTISING_DATA = 0x37
 LE_SET_EXTENDED_ADVERTISING_ENABLE = 0x39
-LE_READ_MAXIMUM_ADVERTISING_DATA_LENGTH = 0x3B
 LE_SET_EXTENDED_SCAN_PARAMETERS = 0x41
 LE_SET_EXTENDED_SCAN_ENABLE = 0x42
 
-# P2 commands are broadcast and never need a connection. Use non-connectable
-# PDUs so a scanning central cannot occupy the controller's advertising and
-# connection resources (the RTL8761B otherwise raises HCI status 0x09 after a
-# few commands).
+# P2 bulbs and the Tuya app use connectable advertising. Keep the legacy
+# connectable PDU as the default; the 26-byte P2 frame fits in 31 bytes. The
+# RTL8761B can exhaust extended connectable advertising resources, which is
+# handled by the single-enable path and the USB recovery service.
 _LEGACY_ADVERTISING_PARAMETERS = bytes.fromhex(
-    "200020000301000000000000000700"
+    "200020000001000000000000000700"
 )
 _LEGACY_EMPTY_SCAN_RESPONSE = b"\0" * 32
 _EXTENDED_ADVERTISING_PARAMETERS = bytes.fromhex(
-    "010000200000200000070100000000000000007f0100010000"
+    "011300200000200000070100000000000000007f0100010000"
 )
 _EXTENDED_ADVERTISING_ENABLE = bytes.fromhex("010101000000")
 _EXTENDED_SCAN_PARAMETERS = bytes.fromhex("0000010110001000")
@@ -346,19 +345,17 @@ class P2Radio:
     # -- advertising -------------------------------------------------------
 
     def detect_mode(self) -> None:
-        """Select legacy or extended advertising based on controller support."""
+        """Use legacy connectable advertising, which the P2 bulbs accept.
+
+        The frame fits in the 31-byte legacy payload. Legacy advertising is
+        also what the Tuya app and the MQTT bridge use; the RTL8761B can
+        exhaust extended connectable advertising resources.
+        """
         with self._lock:
             if self.extended is not None:
                 return
             self.command(LE_READ_LOCAL_SUPPORTED_FEATURES)
-            try:
-                supported = self.command(
-                    LE_READ_MAXIMUM_ADVERTISING_DATA_LENGTH
-                )
-            except RadioError:
-                self.extended = False
-            else:
-                self.extended = bool(supported and supported[0])
+            self.extended = False
 
     def stop_advertising(self) -> None:
         """Disable advertising on this adapter (safe when already disabled)."""

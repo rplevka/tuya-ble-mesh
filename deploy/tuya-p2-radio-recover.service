@@ -1,0 +1,13 @@
+[Unit]
+Description=Reset the Tuya P2 BLE adapter when it stops advertising
+After=tuya-p2-radio.service
+Wants=tuya-p2-radio.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/tuya-p2-radio-recover.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -148,7 +148,7 @@ def test_advertise_extended_uses_extended_data(monkeypatch):
     assert any(ocf == 0x39 for ocf, _payload in calls)
 
 
-def test_advertise_extended_uses_non_connectable_parameters(monkeypatch):
+def test_advertise_extended_uses_connectable_parameters(monkeypatch):
     calls = []
     monkeypatch.setattr("time.sleep", lambda _s: None)
     r = radio.P2Radio(
@@ -165,10 +165,10 @@ def test_advertise_extended_uses_non_connectable_parameters(monkeypatch):
         if ocf == radio.LE_SET_EXTENDED_ADVERTISING_PARAMETERS
     )
     assert params[0] == 1
-    assert params[1:3] == b"\x00\x00"
+    assert params[1:3] == b"\x13\x00"
 
 
-def test_advertise_legacy_uses_non_connectable_parameters(monkeypatch):
+def test_advertise_legacy_uses_connectable_parameters(monkeypatch):
     calls = []
     monkeypatch.setattr("time.sleep", lambda _s: None)
     r = radio.P2Radio(
@@ -184,7 +184,16 @@ def test_advertise_legacy_uses_non_connectable_parameters(monkeypatch):
         for ocf, payload in calls
         if ocf == radio.LE_SET_ADVERTISING_PARAMETERS
     )
-    assert params[4] == 0x03
+    assert params[4] == 0x00
+
+
+def test_detect_mode_prefers_legacy():
+    r = radio.P2Radio(
+        "hci0",
+        command_fn=lambda ocf, payload=b"", allow_disabled=False: b"\x04",
+    )
+    r.detect_mode()
+    assert r.extended is False
 
 
 @pytest.mark.parametrize(

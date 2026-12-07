@@ -1,13 +1,11 @@
 [Unit]
-Description=Power and enable advertising on the Tuya P2 Mesh BLE adapter
-After=bluetooth.target
-Wants=bluetooth.target
+Description=Power and enable LE on the Tuya P2 Mesh BLE adapter
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 TimeoutStartSec=90
-ExecStart=/bin/sh -c 'for i in $(seq 1 30); do /usr/bin/btmgmt power on && /usr/bin/btmgmt advertising on && exit 0; sleep 2; done; exit 1'
+ExecStart=/bin/sh -c 'for i in $(seq 1 30); do /usr/bin/btmgmt power on && /usr/bin/btmgmt le on && exit 0; sleep 2; done; exit 1'
 
 [Install]
 WantedBy=multi-user.target
