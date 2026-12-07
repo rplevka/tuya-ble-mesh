@@ -1,0 +1,9 @@
+[Unit]
+Description=Re-apply Tuya P2 BLE adapter power and LE settings
+After=bluetooth.target
+Wants=bluetooth.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=20
+ExecStart=/bin/sh -c 'if ! /usr/bin/btmgmt info 2>/dev/null | grep -q "current settings:.*powered.*le"; then /usr/bin/btmgmt power on; /usr/bin/btmgmt le on; fi'

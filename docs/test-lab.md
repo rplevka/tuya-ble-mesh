@@ -317,3 +317,31 @@ sudo podman rm ha-p2-test
 # The config directory can be kept for inspection or removed:
 # sudo rm -rf /home/roman/ha-p2-test
 ```
+
+## 11. 0.2.1 connectable and replay recovery
+
+The 0.2.0 non-connectable PDU change was wrong for these bulbs. A controlled
+comparison with a webcam pointed at the bulb showed no change for
+`ADV_NONCONN_IND`, while the same frame sent as legacy connectable `ADV_IND`
+turned the bulb OFF and ON. The integration now forces legacy connectable
+advertising and uses a 0.2 s burst.
+
+Two silent-failure modes were reproduced and fixed:
+
+- **Replay counter:** source `0x7D04` had already accepted a high counter
+  (`~20734`). Resetting the counter to `114` made every later frame disappear
+  even though HCI commands succeeded and the sequence advanced. Raising the
+  counter to `20790` restored control immediately. The bulb's replay check is
+  per source; never lower the counter for a source it has already seen.
+- **RTL8761B RF wedge:** the kernel logged
+  `Unexpected advertising set terminated event`, after which HCI commands still
+  succeeded but a nearby scanner heard none of the NAS advertisements. A USB
+  `btusb` unbind/rebind restored the exact expected advertising bytes and
+  control. `deploy/tuya-p2-radio-recover.service` now performs that rebind
+  automatically on the kernel event.
+
+Verification method: a webcam was pointed at the ceiling bulb and a frame was
+captured after each command. Mean bulb-region brightness was about `180` when
+on, `127` when off, and `170` after an ON at 80%. After injecting the kernel
+event, the recovery service rebound `hci0`, and OFF/ON worked again without
+restarting Home Assistant.

@@ -58,13 +58,25 @@ services:
     # Remove ports: and networks: from the old bridge-network service.
 ```
 
-Install the boot unit:
+Install the boot unit, the settings watchdog, and the automatic radio recovery:
 
 ```bash
-sudo cp deploy/tuya-p2-radio.service /etc/systemd/system/
+sudo cp deploy/tuya-p2-radio.service \
+  deploy/tuya-p2-radio-watch.service \
+  deploy/tuya-p2-radio-watch.timer \
+  deploy/tuya-p2-radio-recover.service /etc/systemd/system/
+sudo cp deploy/tuya-p2-radio-recover.py /usr/local/lib/
+sudo chmod 755 /usr/local/lib/tuya-p2-radio-recover.py
 sudo systemctl daemon-reload
 sudo systemctl enable --now tuya-p2-radio.service
+sudo systemctl enable --now tuya-p2-radio-watch.timer
+sudo systemctl enable --now tuya-p2-radio-recover.service
 ```
+
+The boot unit powers the adapter and enables LE. It does **not** enable
+advertising: the integration owns advertising and enables it for each command
+burst. The watchdog re-applies power and LE if the controller loses them, and
+the recovery service rebinds the USB interface if the RTL8761B stops radiating.
 
 ### Root cause: local Bluetooth entry and the RTL8761B
 
@@ -87,28 +99,46 @@ Disable **only** that local adapter entry:
 The disabled state persists and prevents a duplicate USB discovery entry. Do
 not mount `/run/dbus`; this integration needs raw HCI, not BlueZ.
 
-The integration also advertises P2 frames as **non-connectable**
-(`ADV_NONCONN_IND` / extended parameters `0x0000`) so a scanning central cannot
-consume the controller's advertising resources. If a controller is already in
-a bad state, reset it and reload the entry:
+The bulbs only accept **connectable legacy advertising** (`ADV_IND`). Do not
+switch the integration to `ADV_NONCONN_IND`: the Tuya app and the working bridge
+both use connectable PDUs, and the bulbs ignore non-connectable frames. Keep
+the 26-byte P2 frame in the 31-byte legacy payload; extended advertising is not
+used because the RTL8761B can exhaust its advertising sets.
+
+If commands stop although HCI commands still succeed, the controller may have
+stopped radiating. Check the kernel log:
 
 ```bash
-sudo btmgmt power off
-sleep 2
-sudo btmgmt power on
-sudo btmgmt advertising on
-# or: sudo systemctl restart tuya-p2-radio.service
+sudo dmesg -T | grep -iE 'hci0|advertising' | tail
 ```
 
-Then reload **Settings → Devices & services → Tuya P2 Mesh**. Since 0.2.0 the
-light is always retryable and rapid commands coalesce, so a transient error no
-longer permanently disables the entity.
+A fresh `Unexpected advertising set terminated event` means the adapter is
+wedged. Rebind the USB interface:
+
+```bash
+sudo sh -c 'echo -n 1-3:1.0 > /sys/bus/usb/drivers/btusb/unbind'
+sleep 2
+sudo sh -c 'echo -n 1-3:1.0 > /sys/bus/usb/drivers/btusb/bind'
+sleep 4
+sudo systemctl restart tuya-p2-radio.service
+```
+
+Replace `1-3:1.0` with the interface from
+`basename "$(readlink -f /sys/class/bluetooth/hci0/device)"`. Do **not** use
+`btmgmt advertising on` as the recovery step: the integration owns advertising,
+and mixing BlueZ's extended advertising with the integration's legacy PDUs can
+recreate the fault. The `tuya-p2-radio-recover.service` unit performs this
+rebind automatically when the kernel logs the event.
+
+Then retry the light. Since 0.2.0 the light is always retryable and rapid
+commands coalesce, so a transient error no longer permanently disables the
+entity.
 
 ### Latency and colour
 
-- Advertising duration defaults to `0.5` s and can be set to `0.2` s. The
-  controller's advertising interval is 20 ms; the burst is a reliability
-  margin, not a hardware limit.
+- Advertising duration defaults to `0.2` s and can be raised to `0.5` s or more
+  on a marginal radio link. The controller's advertising interval is 20 ms; the
+  burst is a reliability margin, not a hardware limit.
 - Rapid brightness/slider updates are coalesced to the latest pending state
   instead of queueing every intermediate frame.
 - Brightness-only changes include the current HS colour or colour temperature,
@@ -116,11 +146,18 @@ longer permanently disables the entity.
 
 ### Source and fallback
 
-The production native entry used source `0x7D02` with a sequence seed above the
-bridge's last value; the bridge stayed on `0x7D00`. The bridge remains installed
-but stopped. Do not control the same bulb from both controllers at once. To
-roll back, stop/disable the native entry, start the bridge, and restore the
-compose backup. See sections 6 and 8 for the reseeding and rollback details.
+The native entry uses its own source ID with a sequence seed above any last
+value used for that source; the bridge stayed on its own source. The bridge
+remains installed but stopped. Do not control the same bulb from both
+controllers at once. To roll back, stop/disable the native entry, start the
+bridge, and restore the compose backup. See sections 6 and 8 for the reseeding
+and rollback details.
+
+The sequence counter is a **per-source replay counter**. If a source has already
+been used with a bulb, every later command must stay above the last value the
+bulb accepted. Lowering the counter makes the bulb silently discard every frame
+even though the radio transmits normally. When in doubt, use a fresh source ID;
+its counter namespace is empty and accepts the current value.
 
 No keys, Bluetooth addresses, node IDs, or cloud credentials belong in this
 file, the compose file, shell history, or logs. Values below are placeholders
@@ -132,9 +169,10 @@ such as `hciN`, `/path/to/config`, and `0x7D00`.
 
 - **Linux-friendly USB adapter** supported by the in-kernel `btusb` driver.
   Check `dmesg` after plugging it in.
-- **Bluetooth LE 4.0 or newer**, with both LE scanning and LE advertising
-  (peripheral role). Extended advertising is preferred; the integration falls
-  back to legacy advertising when the controller does not support it.
+- **Bluetooth LE 4.0 or newer**, with both LE scanning and legacy connectable
+  LE advertising (peripheral role). Extended advertising is not used: the P2
+  frame fits in the 31-byte legacy payload, and the RTL8761B can exhaust its
+  extended advertising sets after repeated commands.
 - Avoid BLE HID-only dongles, adapters that only support central/peripheral
   GATT, and adapters whose vendor driver has no mainline Linux support.
 - A **USB extension cable or an adapter with an external antenna** is strongly
@@ -368,7 +406,7 @@ docker exec -w /config/custom_components/tuya_p2_mesh hass-homeassistant-1 \
 Expected output is similar to:
 
 ```text
-HCI bind OK, extended mode: True
+HCI bind OK, extended mode: False
 advertising stop OK
 ```
 
@@ -376,9 +414,8 @@ advertising stop OK
 
 1. **Settings → Devices & services → Add integration → Tuya P2 Mesh**.
 2. Select the dongle adapter (`hciN`), source ID, sequence seed, and
-   advertising duration (default `0.5` s, minimum `0.2` s). The production
-   native entry used a separate source (for example `0x7D02`) and left the
-   bridge on `0x7D00`.
+   advertising duration (default `0.2` s, minimum `0.2` s). Use a source ID
+   that is separate from the bridge and from any test scripts.
    - Choose a sequence seed **above any last value used for that source ID**:
      the bridge's last value if you reuse its source, or the previous test/lab
      counter for a fresh source. The counter must keep increasing; never lower
@@ -388,7 +425,9 @@ advertising stop OK
      To change it, follow
      [Reseeding or recovering the sequence counter](#reseeding-or-recovering-the-sequence-counter).
    - Use the same source ID consistently across restarts; changing it changes
-     the bulb's replay-counter namespace.
+     the bulb's replay-counter namespace. The counter file is not reset when the
+     source changes. A higher value is fine for a fresh source, but never lower
+     it for a source the bulbs have already seen.
    - The advertising duration is the initial value; it can be changed later
      with **Reconfigure** without recreating the entry. `0.2` s was validated
      for responsive control; rapid updates coalesce to the latest state.
@@ -415,11 +454,18 @@ The counter is shared by every integration operation and is stored in
 entry recreation leaves it untouched. The configured seed is applied again only
 when that file is absent.
 
+If commands stop after a source change or a manual reseed, do not keep lowering
+the counter. The bulb may already have accepted a higher value for that source
+and now discards every lower frame as a replay. Use a fresh source ID, or set
+the counter above the highest value ever transmitted for the existing source.
+The radio still reports successful HCI commands in this situation, so the Home
+Assistant log is not a reliable indicator.
+
 To reseed deliberately (for example when moving from the bridge), or to recover
 from a corrupt file:
 
 1. Back up the Home Assistant configuration (including `.storage/`) and record
-   the last sequence value the bridge used for this source ID.
+   the highest sequence value ever used for this source ID.
 2. In Home Assistant, remove the Tuya P2 Mesh config entry. Skip this step only
    when recovering a corrupt file and reusing the entry's stored seed.
 3. Stop Home Assistant.
@@ -427,9 +473,10 @@ from a corrupt file:
 5. Start Home Assistant. If you kept the entry, setup recreates the file from
    the entry's stored seed; otherwise add the entry again with the desired
    sequence seed.
-6. Confirm the counter is above the bridge's last value for the same source ID
-   (default `0x7D00`). Never lower it below that value, and never run the bridge
-   and the native integration concurrently.
+6. Confirm the counter is above the highest value ever used for the same source
+   ID. If unsure, use a fresh source ID instead. Never lower it below a value
+   the bulbs may have accepted, and never run the bridge and the native
+   integration concurrently.
 
 A corrupt file fails setup with a `SequenceError`, which Home Assistant surfaces
 as `ConfigEntryNotReady`. The error message repeats the
@@ -460,7 +507,13 @@ confirm each bulb:
       commands still work.
 - [ ] No `tuya_p2_mesh` errors in the log.
 - [ ] A command still works after a NAS reboot; the boot radio unit leaves
-      `hci0` powered and advertising enabled.
+      `hci0` powered and LE enabled, and the integration enables advertising
+      for the first command.
+- [ ] Both the settings watchdog and the recovery service are active:
+      `systemctl is-active tuya-p2-radio-watch.timer tuya-p2-radio-recover.service`.
+- [ ] After a simulated `Unexpected advertising set terminated event`, the
+      recovery service rebinds the adapter and the next light command works
+      without restarting Home Assistant.
 
 The laptop lab record has the validated commands, observed timings, and the
 sequence-persistence check: [test-lab.md](test-lab.md). Do not declare the NAS
@@ -478,10 +531,9 @@ the fallback throughout.
    bridge service during the trial.
 3. After the native integration passes the acceptance test, stop the bridge
    service (or disable its MQTT entities) before the native entry starts
-   controlling the bulbs. The production native entry used a separate source
-   (`0x7D02`) from the bridge (`0x7D00`), but do not control the same bulb from
-   both controllers at once; separate sources avoid sequence collisions, not
-   racing commands or flicker.
+   controlling the bulbs. Use a native source ID separate from the bridge, but
+   do not control the same bulb from both controllers at once; separate sources
+   avoid sequence collisions, not racing commands or flicker.
 4. Keep the bridge installed and its configuration intact for a rollback
    window, but leave it stopped while the native path is active. Remove the
    bridge only after the user is satisfied.

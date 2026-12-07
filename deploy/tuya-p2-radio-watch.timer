@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Tuya P2 BLE adapter power and LE settings
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=30
+Unit=tuya-p2-radio-watch.service
+
+[Install]
+WantedBy=timers.target

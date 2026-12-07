@@ -27,7 +27,7 @@ def test_dp_and_defaults():
 def test_manifest_metadata():
     m = _load_json("manifest.json")
     assert m["name"] == "Tuya P2 Mesh"
-    assert m["version"] == "0.2.0"
+    assert m["version"] == "0.2.1"
     assert m["iot_class"] == "local_push"
     assert m["documentation"] == "https://github.com/rplevka/tuya-ble-mesh"
     assert m["issue_tracker"] == "https://github.com/rplevka/tuya-ble-mesh/issues"
@@ -55,7 +55,7 @@ def test_defaults():
     assert const.DEFAULT_ADAPTER == "hci0"
     assert const.DEFAULT_SOURCE_ID == 0x7D00
     assert const.DEFAULT_SEQUENCE_SEED == 0x4000
-    assert const.DEFAULT_ADVERTISING_SECONDS == 0.5
+    assert const.DEFAULT_ADVERTISING_SECONDS == 0.2
 
 
 def test_brightness_and_temperature_ranges():
